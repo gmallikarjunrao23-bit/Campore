@@ -1,0 +1,7 @@
+*.db
+__pycache__/
+backend/uploads/
+.env
+node_modules/
+android/
+assets/
