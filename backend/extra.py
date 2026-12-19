@@ -1,4 +1,4 @@
-import os, json, urllib.request
+import os, json, urllib.request, urllib.error
 from flask import jsonify, g
 from werkzeug.security import generate_password_hash
 
@@ -8,19 +8,40 @@ def register(app, role, rows, run, fail, body):
     def ai():
         q = str(body().get("question", "")).strip()
         if not q or len(q) > 1000: return fail("Type a question under 1000 characters")
-        key = os.environ.get("AI_API_KEY")
-        if not key: return fail("AI is not configured. Set AI_API_KEY on the server.", 503)
-        data = {"model": os.environ.get("AI_MODEL", "claude-haiku-5-5"), "max_tokens": 1000,
-                "system": "You are a study assistant for diploma students. Answer academic questions simply with a short example. Plain text only.",
-                "messages": [{"role": "user", "content": q}]}
-        req = urllib.request.Request("https://api.anthropic.com/v1/messages", json.dumps(data).encode(),
-              {"x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json"})
+        groq = os.environ.get("GROQ_API_KEY", "").strip()
+        key = groq or os.environ.get("AI_API_KEY", "").strip()
+        if not key:
+            return fail("AI is not configured. Contact your college administrator.", 503)
+        prompt = "You are a study assistant for diploma students. Answer academic questions simply with a short example. Plain text only."
+        messages = [{"role": "user", "content": q}]
+        data = {"max_tokens": 1000, "messages": messages}
+        headers = {"Content-Type": "application/json"}
+        if groq:
+            url = "https://api.groq.com/openai/v1/chat/completions"
+            headers["Authorization"] = "Bearer " + groq
+            data["model"] = os.environ.get("GROQ_MODEL", "llama-3.3-70b-versatile")
+            messages.insert(0, {"role": "system", "content": prompt})
+        else:
+            url = "https://api.anthropic.com/v1/messages"
+            headers.update({"x-api-key": key, "anthropic-version": "2023-06-01"})
+            data.update(model=os.environ.get("AI_MODEL", "claude-haiku-5-5"), system=prompt)
+        req = urllib.request.Request(url, json.dumps(data).encode(), headers)
         try:
-            with urllib.request.urlopen(req, timeout=60) as r: out = json.load(r)
-        except Exception as e:
-            app.logger.warning("AI request failed: %s", e)
-            return fail("AI service failed. Try again later.", 502)
-        return jsonify(answer="".join(b.get("text", "") for b in out.get("content", [])))
+            with urllib.request.urlopen(req, timeout=15) as response:
+                out = json.load(response)
+            if groq:
+                answer = out["choices"][0]["message"]["content"]
+            else:
+                answer = "".join(b.get("text", "") for b in out["content"])
+            if isinstance(answer, str) and answer.strip():
+                return jsonify(answer=answer.strip())
+        except urllib.error.HTTPError as exc:
+            if exc.code == 429:
+                return fail("Too many questions. Please wait and try again.", 429)
+            app.logger.warning("AI provider status %s", exc.code)
+        except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError):
+            app.logger.warning("AI provider unavailable or returned an invalid response")
+        return fail("AI service failed. Try again later.", 502)
 
     @app.post("/api/admin/users/<int:i>/delete")
     @role("admin")
