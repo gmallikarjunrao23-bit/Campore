@@ -1,6 +1,7 @@
 """Provider contract tests isolated from campus data and external networks."""
 import io
 import httpx
+from types import SimpleNamespace
 from groq import APIStatusError
 import os
 import secrets
@@ -27,7 +28,11 @@ class ProviderTests(unittest.TestCase):
         self.send = provider.start()
         self.addCleanup(provider.stop)
         sdk = patch("extra.Groq")
-        self.complete = sdk.start().return_value.__enter__.return_value.chat.completions.create
+        extra.active_model.cache_clear()
+        self.addCleanup(extra.active_model.cache_clear)
+        client = sdk.start().return_value.__enter__.return_value
+        client.models.list.return_value.data = [SimpleNamespace(id="openai/gpt-oss-20b", active=True)]
+        self.complete = client.chat.completions.create
         self.addCleanup(sdk.stop)
 
     def ask(self, question="What is a variable?"):
@@ -36,6 +41,7 @@ class ProviderTests(unittest.TestCase):
     def test_groq(self):
         self.complete.return_value.choices[0].message.content = "Example"
         self.assertEqual(self.ask().json, {"answer": "Example"})
+        self.assertEqual(self.complete.call_args.kwargs["model"], "openai/gpt-oss-20b")
         self.assertEqual(self.complete.call_args.kwargs["messages"][0]["role"], "system")
         self.send.assert_not_called()
 

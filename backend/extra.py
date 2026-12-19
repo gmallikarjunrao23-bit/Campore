@@ -1,4 +1,5 @@
 import os, json, urllib.request, urllib.error
+from functools import lru_cache
 from groq import Groq, APIStatusError, APIError
 from flask import jsonify, g
 from werkzeug.security import generate_password_hash
@@ -6,11 +7,23 @@ from werkzeug.security import generate_password_hash
 PROMPT = "You are a study assistant for diploma students. Answer academic questions simply with a short example. Plain text only."
 
 
+@lru_cache(maxsize=1)
+def active_model():
+    """Select an available chat model from the account's published catalogue."""
+    with Groq(timeout=5, max_retries=0) as client:
+        ids = {m.id for m in client.models.list().data if getattr(m, "active", True)}
+    for name in (os.getenv("GROQ_MODEL"), "openai/gpt-oss-20b", "llama-3.1-8b-instant",
+                 "openai/gpt-oss-120b", "qwen/qwen3-32b", "groq/compound-mini"):
+        if name and name in ids:
+            return name
+    raise ValueError("No supported model available")
+
+
 def groq_answer(question, limit=1000):
     """Use the server's configured Groq account without logging conversation data."""
     with Groq(timeout=15, max_retries=0) as client:
         result = client.chat.completions.create(
-            model=os.environ.get("GROQ_MODEL", "llama-3.3-70b-versatile"),
+            model=active_model(),
             messages=[{"role": "system", "content": PROMPT},
                       {"role": "user", "content": question}],
             max_completion_tokens=limit,
@@ -95,10 +108,12 @@ def register(app, role, rows, run, fail, body):
 if __name__ == "__main__" or os.getenv("CAMPORA_AI_CHECK") == "1":
     # Optional operator check. Never print a response body or a credential.
     try:
-        result = groq_answer("What is two plus two? Reply with the digit only.", 16)
+        print("AI check model", active_model(), flush=True)
+        result = groq_answer("What is two plus two? Reply with the digit only.", 512)
         print("AI check", "passed" if result and result.strip() == "4" else "unexpected response", flush=True)
     except APIStatusError as error:
-        reason = error.code if error.code in {
+        code = getattr(error, "code", None)
+        reason = code if isinstance(code, str) and code in {
             "invalid_api_key", "model_decommissioned", "model_not_found",
             "model_permission_blocked_org", "model_permission_blocked_project",
             "organization_restricted", "rate_limit_exceeded"
