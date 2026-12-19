@@ -1,11 +1,11 @@
-import os, uuid, datetime
+import os, pathlib, uuid, datetime
 from flask import request, jsonify, g, send_from_directory
 from werkzeug.utils import secure_filename
 from werkzeug.security import generate_password_hash
 
 def register(app, ROOT, role, rows, run, fail, body):
-    UP = ROOT / "backend/uploads"
-    UP.mkdir(exist_ok=True)
+    UP = pathlib.Path(os.environ.get("UPLOAD_DIR", ROOT / "backend/uploads"))
+    UP.mkdir(parents=True, exist_ok=True)
     app.config["MAX_CONTENT_LENGTH"] = 5 * 1024 * 1024
     ALLOWED = {"pdf", "doc", "docx", "ppt", "pptx", "txt", "jpg", "png"}
 

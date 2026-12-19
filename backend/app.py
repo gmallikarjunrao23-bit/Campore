@@ -6,11 +6,11 @@ from itsdangerous import URLSafeTimedSerializer, BadData
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 app = Flask(__name__, static_folder=None)
-signer = URLSafeTimedSerializer(os.environ.get("SECRET_KEY") or secrets.token_hex(32))
+signer = URLSafeTimedSerializer(os.environ.get("SECRET_KEY") or secrets.token_hex(32), salt="campora-volume-v1")
 
 def db():
     if "db" not in g:
-        g.db = sqlite3.connect(os.environ.get("DB_PATH", ROOT / "database/campora.db"))
+        g.db = sqlite3.connect(os.environ.get("DB_PATH", ROOT / "database/campora.db"), timeout=5)
         g.db.row_factory = sqlite3.Row
         g.db.execute("PRAGMA foreign_keys=ON")
     return g.db

@@ -2,6 +2,8 @@ import os, sys, io, pathlib, runpy, tempfile
 root = pathlib.Path(__file__).resolve().parent.parent
 os.environ.update(DEMO_PASSWORD="testpass123", DB_PATH=os.path.join(tempfile.mkdtemp(), "t.db"))
 os.environ.pop("AI_API_KEY", None)
+os.environ.pop("GROQ_API_KEY", None)
+os.environ["UPLOAD_DIR"] = os.path.join(tempfile.mkdtemp(), "uploads")
 runpy.run_path(str(root / "database/init_db.py"))
 sys.path.insert(0, str(root / "backend"))
 from app import app
@@ -24,6 +26,4 @@ assert P("/api/timetable/1/delete", a) == 200
 assert P("/api/announcements/1/delete", a) == 200
 assert P("/api/admin/users/3/delete", a) == 200
 assert P("/api/admin/users/2/delete", a) == 200
-for f in (root / "backend/uploads").glob("*_u1.txt"): f.unlink()
-for f in (root / "backend/uploads").glob("*_a.txt"): f.unlink()
 print("ALL TESTS PASS")
