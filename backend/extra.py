@@ -1,6 +1,22 @@
 import os, json, urllib.request, urllib.error
+from groq import Groq, APIStatusError, APIError
 from flask import jsonify, g
 from werkzeug.security import generate_password_hash
+
+PROMPT = "You are a study assistant for diploma students. Answer academic questions simply with a short example. Plain text only."
+
+
+def groq_answer(question, limit=1000):
+    """Use the server's configured Groq account without logging conversation data."""
+    with Groq(timeout=15, max_retries=0) as client:
+        result = client.chat.completions.create(
+            model=os.environ.get("GROQ_MODEL", "llama-3.3-70b-versatile"),
+            messages=[{"role": "system", "content": PROMPT},
+                      {"role": "user", "content": question}],
+            max_completion_tokens=limit,
+        )
+        return result.choices[0].message.content
+
 
 def register(app, role, rows, run, fail, body):
     @app.post("/api/ai")
@@ -12,34 +28,30 @@ def register(app, role, rows, run, fail, body):
         key = groq or os.environ.get("AI_API_KEY", "").strip()
         if not key:
             return fail("AI is not configured. Contact your college administrator.", 503)
-        prompt = "You are a study assistant for diploma students. Answer academic questions simply with a short example. Plain text only."
-        messages = [{"role": "user", "content": q}]
-        data = {"max_tokens": 1000, "messages": messages}
-        headers = {"Content-Type": "application/json"}
-        if groq:
-            url = "https://api.groq.com/openai/v1/chat/completions"
-            headers["Authorization"] = "Bearer " + groq
-            data["model"] = os.environ.get("GROQ_MODEL", "llama-3.3-70b-versatile")
-            messages.insert(0, {"role": "system", "content": prompt})
-        else:
-            url = "https://api.anthropic.com/v1/messages"
-            headers.update({"x-api-key": key, "anthropic-version": "2023-06-01"})
-            data.update(model=os.environ.get("AI_MODEL", "claude-haiku-5-5"), system=prompt)
-        req = urllib.request.Request(url, json.dumps(data).encode(), headers)
         try:
-            with urllib.request.urlopen(req, timeout=15) as response:
-                out = json.load(response)
             if groq:
-                answer = out["choices"][0]["message"]["content"]
+                answer = groq_answer(q)
             else:
+                data = {"model": os.environ.get("AI_MODEL", "claude-haiku-5-5"),
+                        "max_tokens": 1000, "system": PROMPT,
+                        "messages": [{"role": "user", "content": q}]}
+                headers = {"Content-Type": "application/json", "x-api-key": key,
+                           "anthropic-version": "2023-06-01"}
+                req = urllib.request.Request("https://api.anthropic.com/v1/messages",
+                                             json.dumps(data).encode(), headers)
+                with urllib.request.urlopen(req, timeout=15) as response:
+                    out = json.load(response)
                 answer = "".join(b.get("text", "") for b in out["content"])
             if isinstance(answer, str) and answer.strip():
                 return jsonify(answer=answer.strip())
-        except urllib.error.HTTPError as exc:
-            if exc.code == 429:
+        except (APIStatusError, urllib.error.HTTPError) as exc:
+            status = exc.status_code if isinstance(exc, APIStatusError) else exc.code
+            app.logger.warning("AI provider status %s", status)
+            if status in (401, 403):
+                return fail("The AI provider denied access. Ask your college administrator to check the AI configuration.", 503)
+            if status == 429:
                 return fail("Too many questions. Please wait and try again.", 429)
-            app.logger.warning("AI provider status %s", exc.code)
-        except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError):
+        except (APIError, OSError, ValueError, KeyError, IndexError, TypeError, AttributeError):
             app.logger.warning("AI provider unavailable or returned an invalid response")
         return fail("AI service failed. Try again later.", 502)
 
@@ -78,3 +90,19 @@ def register(app, role, rows, run, fail, body):
     @role("admin")
     def report():
         return jsonify(rows("SELECT u.name, COUNT(a.id) total, COALESCE(SUM(a.present),0) present FROM users u LEFT JOIN attendance a ON a.student_id=u.id WHERE u.role='student' GROUP BY u.id ORDER BY u.name"))
+
+
+if __name__ == "__main__" or os.getenv("CAMPORA_AI_CHECK") == "1":
+    # Optional operator check. Never print a response body or a credential.
+    try:
+        result = groq_answer("What is two plus two? Reply with the digit only.", 16)
+        print("AI check", "passed" if result and result.strip() == "4" else "unexpected response", flush=True)
+    except APIStatusError as error:
+        reason = error.code if error.code in {
+            "invalid_api_key", "model_decommissioned", "model_not_found",
+            "model_permission_blocked_org", "model_permission_blocked_project",
+            "organization_restricted", "rate_limit_exceeded"
+        } else "unknown"
+        print("AI check status", error.status_code, reason, flush=True)
+    except Exception as error:
+        print("AI check failed", type(error).__name__, flush=True)

@@ -1,11 +1,12 @@
 """Provider contract tests isolated from campus data and external networks."""
 import io
-import json
+import httpx
+from groq import APIStatusError
 import os
 import secrets
 import unittest
 from unittest.mock import patch
-from urllib.error import HTTPError
+
 
 from flask import Flask, jsonify, request
 import extra
@@ -25,17 +26,18 @@ class ProviderTests(unittest.TestCase):
         provider = patch("urllib.request.urlopen")
         self.send = provider.start()
         self.addCleanup(provider.stop)
+        sdk = patch("extra.Groq")
+        self.complete = sdk.start().return_value.__enter__.return_value.chat.completions.create
+        self.addCleanup(sdk.stop)
 
     def ask(self, question="What is a variable?"):
         return self.client.post("/api/ai", json={"question": question})
 
     def test_groq(self):
-        self.send.return_value = io.BytesIO(b'{"choices":[{"message":{"content":"Example"}}]}')
+        self.complete.return_value.choices[0].message.content = "Example"
         self.assertEqual(self.ask().json, {"answer": "Example"})
-        req = self.send.call_args.args[0]
-        self.assertEqual(req.host, "api.groq.com")
-        self.assertEqual(req.get_header("Authorization"), "Bearer " + self.key)
-        self.assertEqual(json.loads(req.data)["messages"][0]["role"], "system")
+        self.assertEqual(self.complete.call_args.kwargs["messages"][0]["role"], "system")
+        self.send.assert_not_called()
 
     def test_existing_provider(self):
         os.environ.pop("GROQ_API_KEY")
@@ -51,7 +53,9 @@ class ProviderTests(unittest.TestCase):
         self.send.assert_not_called()
 
     def test_failures(self):
-        self.send.return_value = io.BytesIO(b'{"choices":[]}')
+        self.complete.return_value.choices = []
         self.assertEqual(self.ask().status_code, 502)
-        self.send.side_effect = HTTPError("", 429, "Busy", {}, None)
-        self.assertEqual(self.ask().status_code, 429)
+        for status, expected in [(403, 503), (401, 503), (429, 429), (500, 502)]:
+            response = httpx.Response(status, request=httpx.Request("POST", "https://api.groq.com"))
+            self.complete.side_effect = APIStatusError("Provider failure", response=response, body=None)
+            self.assertEqual(self.ask().status_code, expected)
